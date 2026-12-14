@@ -39,6 +39,8 @@
             <div><dt>Email</dt><dd>{{ student.email }}</dd></div>
             <div><dt>Học phần</dt><dd>{{ student.course }}</dd></div>
             <div><dt>Số lần vắng</dt><dd>{{ student.absence_count }}</dd></div>
+            <div><dt>Tổng số buổi học</dt><dd>{{ student.total_sessions or "Chưa có dữ liệu" }}</dd></div>
+            <div><dt>Tỷ lệ vắng học</dt><dd>{% if student.absence_rate is not none %}{{ "%.2f"|format(student.absence_rate) }}%{% else %}Chưa xác định{% endif %}</dd></div>
             <div><dt>Điểm giữa kỳ</dt><dd>{{ "%.2f"|format(student.midterm_score) }}/10</dd></div>
           </dl>
         </article>

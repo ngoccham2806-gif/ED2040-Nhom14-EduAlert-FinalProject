@@ -9,6 +9,7 @@ import secrets
 import smtplib
 import unicodedata
 import zipfile
+import openpyxl
 from datetime import datetime, timezone
 from io import BytesIO
 from functools import wraps
@@ -56,17 +57,24 @@ EXCEL_FIELDS = {
         "aliases": {"email", "email_sinh_vien", "mail", "dia_chi_email"},
     },
     "course": {
-        "label": "Tên học phần",
-        "aliases": {
-            "course", "course_name", "ten_hoc_phan", "hoc_phan", "mon_hoc",
-            "ten_mon_hoc",
-        },
+    "label": "Tên học phần",
+    "aliases": {
+        "course", "course_name", "ten_hoc_phan", "hoc_phan", "mon_hoc",
+        "ten_mon_hoc", "lop_hoc_phan",
     },
+},
     "absence_count": {
-        "label": "Số lần vắng học",
+        "label": "Số buổi vắng học",
         "aliases": {
             "absence_count", "absences", "so_lan_vang", "so_lan_vang_hoc",
-            "so_buoi_vang", "so_buoi_nghi", "vang_hoc",
+            "so_buoi_vang", "so_buoi_nghi", "vang_hoc", "so_buoi_vang_hoc",
+        },
+    },
+    "total_sessions": {
+        "label": "Tổng số buổi học",
+        "aliases": {
+            "total_sessions", "totalsessions", "total_session", "tong_so_buoi",
+            "tong_so_buoi_hoc", "tong_buoi_hoc", "so_buoi_hoc", "total",
         },
     },
     "midterm_score": {
@@ -81,153 +89,152 @@ EXCEL_EXTENSIONS = {".xlsx", ".xlsm"}
 EXCEL_MAX_ROWS = 10000
 RISK_STATUS_ORDER = [
     "An toàn",
-    "Cảnh báo vàng",
     "Cảnh báo đỏ",
-    "Nguy cơ học lại",
     "Nguy cơ cấm thi",
-    "Cảnh báo nghiêm trọng",
+    "Nguy cơ học lại",
+    "Nguy cơ kép",
+    "Cần bổ sung dữ liệu chuyên cần",
 ]
 RISK_STATUS_STYLES = {
-    "An toàn": {
-        "color": "#2f8a65",
-        "background": "#e7f5ee",
-        "css_class": "risk-safe",
-    },
-    "Cảnh báo vàng": {
-        "color": "#a56a16",
-        "background": "#fff4dc",
-        "css_class": "risk-yellow",
-    },
-    "Cảnh báo đỏ": {
-        "color": "#b94b52",
-        "background": "#fbeaec",
-        "css_class": "risk-red",
-    },
-    "Nguy cơ học lại": {
-        "color": "#755ca7",
-        "background": "#f0ecfb",
-        "css_class": "risk-repeat",
-    },
-    "Nguy cơ cấm thi": {
-        "color": "#b36b37",
-        "background": "#fff0e4",
-        "css_class": "risk-exam",
-    },
-    "Cảnh báo nghiêm trọng": {
-        "color": "#9f313a",
-        "background": "#f8dfe2",
-        "css_class": "risk-critical",
-    },
+    "An toàn": {"color": "#2f8a65", "background": "#e7f5ee", "css_class": "risk-safe"},
+    "Cảnh báo đỏ": {"color": "#b94b52", "background": "#fbeaec", "css_class": "risk-red"},
+    "Nguy cơ cấm thi": {"color": "#b36b37", "background": "#fff0e4", "css_class": "risk-exam"},
+    "Nguy cơ học lại": {"color": "#755ca7", "background": "#f0ecfb", "css_class": "risk-repeat"},
+    "Nguy cơ kép": {"color": "#9f313a", "background": "#f8dfe2", "css_class": "risk-critical"},
+    "Cần bổ sung dữ liệu chuyên cần": {"color": "#667085", "background": "#eef1f5", "css_class": "risk-neutral"},
 }
 
 
-def analyze_student(student):
-    """Phân loại theo chuyên cần, điểm giữa kỳ và quy tắc tổng hợp."""
-    absences = student["absence_count"]
-    score = student["midterm_score"]
+def classify_student_risk(student):
+    """Hàm phân loại trung tâm cho toàn bộ Dashboard, phân tích và email."""
+    try:
+        absences = int(student.get("absence_count"))
+    except (TypeError, ValueError, OverflowError):
+        absences = None
+    try:
+        total_sessions = int(student.get("total_sessions")) if student.get("total_sessions") is not None else None
+    except (TypeError, ValueError, OverflowError):
+        total_sessions = None
+    try:
+        score = float(student.get("midterm_score")) if student.get("midterm_score") is not None else None
+    except (TypeError, ValueError, OverflowError):
+        score = None
 
-    if absences >= 3:
-        attendance_status = "Cảnh báo đỏ"
-    elif absences == 2:
-        attendance_status = "Cảnh báo vàng"
+    incomplete = absences is None or total_sessions is None or total_sessions <= 0 or score is None
+    if incomplete:
+        reasons = ["Thiếu hoặc không hợp lệ dữ liệu chuyên cần/điểm giữa kỳ để phân loại đầy đủ."]
+        return {
+            **student,
+            "absence_count": absences,
+            "total_sessions": total_sessions,
+            "absence_rate": None,
+            "midterm_score": score,
+            "exam_risk": False,
+            "retake_risk": False,
+            "is_double_risk": False,
+            "risk_group": "Cần bổ sung dữ liệu chuyên cần",
+            "warning_level": "Cần bổ sung dữ liệu chuyên cần",
+            "overall_status": "Cần bổ sung dữ liệu chuyên cần",
+            "risk_description": "Cần bổ sung dữ liệu chuyên cần",
+            "attendance_status": "Cần bổ sung dữ liệu chuyên cần",
+            "score_status": "Cần bổ sung dữ liệu chuyên cần",
+            "reasons": reasons,
+            "suggestions": ["Bổ sung đầy đủ tổng số buổi học, số buổi vắng và điểm giữa kỳ hợp lệ."],
+        }
+
+    absence_rate = (float(absences) / float(total_sessions)) * 100.0
+    exam_risk = absences >= 3 or absence_rate >= 20.0
+    retake_risk = score < 3.0
+    is_double_risk = exam_risk and retake_risk
+
+    if is_double_risk:
+        risk_group = "Nguy cơ kép"
+    elif exam_risk:
+        risk_group = "Nguy cơ cấm thi"
+    elif retake_risk:
+        risk_group = "Nguy cơ học lại"
     else:
-        attendance_status = "An toàn"
+        risk_group = "An toàn"
 
-    if score < 3:
-        score_status = "Nguy cơ học lại"
-    elif score < 5:
-        score_status = "Nguy cơ cấm thi"
-    else:
-        score_status = "An toàn"
-
-    attendance_violation = attendance_status != "An toàn"
-    score_violation = score_status != "An toàn"
+    warning_level = "Cảnh báo đỏ" if exam_risk or retake_risk else "An toàn"
     reasons = []
     suggestions = []
-
-    if absences == 2:
-        reasons.append("Vắng học 2 lần (mức cảnh báo vàng về chuyên cần).")
-    elif absences >= 3:
-        reasons.append(f"Vắng học {absences} lần (mức cảnh báo đỏ về chuyên cần).")
-
-    if score < 3:
-        reasons.append(f"Điểm giữa kỳ {score:g}/10, thuộc ngưỡng nguy cơ học lại.")
-    elif score < 5:
-        reasons.append(f"Điểm giữa kỳ {score:g}/10, thuộc ngưỡng nguy cơ cấm thi.")
-
-    if attendance_violation and score_violation:
-        overall_status = "Cảnh báo nghiêm trọng"
-        suggestions = [
-            "Chủ động trao đổi riêng với sinh viên để tìm hiểu tình hình.",
-            "Thống nhất kế hoạch hỗ trợ về chuyên cần và học tập.",
-            "Theo dõi tiến độ và phối hợp với đơn vị hỗ trợ phù hợp.",
-        ]
-    elif attendance_violation:
-        overall_status = attendance_status
-        suggestions = [
-            "Trao đổi về nguyên nhân vắng học và khả năng tham gia các buổi tiếp theo.",
-            "Theo dõi chuyên cần trong thời gian tới.",
-        ]
-    elif score_violation:
-        overall_status = score_status
-        suggestions = [
-            "Trao đổi về nội dung học tập đang gặp khó khăn.",
-            "Đề xuất kế hoạch ôn tập và theo dõi tiến độ học tập.",
-        ]
-    else:
-        overall_status = "An toàn"
-        reasons.append("Chưa vi phạm các ngưỡng chuyên cần và điểm giữa kỳ.")
-        suggestions = ["Tiếp tục theo dõi kết quả học tập định kỳ."]
+    if exam_risk:
+        if absences >= 3:
+            reasons.append(f"Vắng {absences}/{total_sessions} buổi ({absence_rate:.2f}%). Số buổi vắng đạt hoặc vượt 3 buổi.")
+        else:
+            reasons.append(f"Tỷ lệ vắng {absence_rate:.2f}% đạt hoặc vượt ngưỡng 20%.")
+        suggestions.append("Liên hệ giảng viên sớm và lập kế hoạch tham dự các buổi học còn lại.")
+    if retake_risk:
+        reasons.append(f"Điểm giữa kỳ {score:g}/10 thấp hơn ngưỡng 3.0.")
+        suggestions.append("Trao đổi về điểm giữa kỳ và xây dựng kế hoạch ôn tập, củng cố kiến thức.")
+    if not reasons:
+        reasons.append("Số buổi vắng dưới 3, tỷ lệ vắng dưới 20% và điểm giữa kỳ đạt từ 3.0 trở lên.")
+        suggestions.append("Tiếp tục duy trì chuyên cần và kết quả học tập.")
 
     return {
         **student,
-        "attendance_status": attendance_status,
-        "score_status": score_status,
-        "overall_status": overall_status,
+        "absence_count": absences,
+        "total_sessions": total_sessions,
+        "absence_rate": absence_rate,
+        "midterm_score": score,
+        "exam_risk": exam_risk,
+        "retake_risk": retake_risk,
+        "is_double_risk": is_double_risk,
+        "risk_group": risk_group,
+        "warning_level": warning_level,
+        "overall_status": warning_level,
+        "risk_description": "NGUY CƠ KÉP (NGUY CƠ CẤM THI VÀ NGUY CƠ HỌC LẠI)" if is_double_risk else risk_group,
+        "attendance_status": "Nguy cơ cấm thi" if exam_risk else "An toàn",
+        "score_status": "Nguy cơ học lại" if retake_risk else "An toàn",
         "reasons": reasons,
         "suggestions": suggestions,
     }
 
 
-def analyze_dataset(records):
-    """Tạo kết quả theo từng sinh viên và thống kê không cộng trùng tổng."""
-    analyzed = [analyze_student(student) for student in records]
-    overall_counts = {status: 0 for status in RISK_STATUS_ORDER}
+def analyze_student(student):
+    """Gọi hàm phân loại trung tâm để mọi module dùng cùng một bộ quy tắc."""
+    return classify_student_risk(student)
 
-    # Các chỉ số theo từng tiêu chí được giữ riêng; chỉ số tổng hợp là các nhóm loại trừ nhau.
+
+def analyze_dataset(records):
+    """Phân loại từng sinh viên và thống kê không cộng trùng nguy cơ kép."""
+    analyzed = [analyze_student(student) for student in records]
     counts = {
         "total": len(analyzed),
-        "safe": 0,
-        "attendance_yellow": 0,
+        "safe": sum(student["warning_level"] == "An toàn" for student in analyzed),
+        "warning_red": sum(student["warning_level"] == "Cảnh báo đỏ" for student in analyzed),
+        "exam_risk": sum(student["exam_risk"] for student in analyzed),
+        "retake_risk": sum(student["retake_risk"] for student in analyzed),
+        "double_risk": sum(student["is_double_risk"] for student in analyzed),
+        "missing_total": sum(student["total_sessions"] is None for student in analyzed),
         "attendance_red": 0,
-        "retake_risk": 0,
-        "exam_ban_risk": 0,
+        "attendance_yellow": 0,
         "serious": 0,
     }
+    counts["serious"] = counts["double_risk"]
 
-    for student in analyzed:
-        overall_counts[student["overall_status"]] += 1
-        counts["safe"] += student["overall_status"] == "An toàn"
-        counts["attendance_yellow"] += (
-            student["attendance_status"] == "Cảnh báo vàng"
-        )
-        counts["attendance_red"] += student["attendance_status"] == "Cảnh báo đỏ"
-        counts["retake_risk"] += student["score_status"] == "Nguy cơ học lại"
-        counts["exam_ban_risk"] += student["score_status"] == "Nguy cơ cấm thi"
-        counts["serious"] += student["overall_status"] == "Cảnh báo nghiêm trọng"
+    overall_counts = {
+        "An toàn": counts["safe"],
+        "Cảnh báo đỏ": counts["warning_red"],
+        "Nguy cơ cấm thi": counts["exam_risk"],
+        "Nguy cơ học lại": counts["retake_risk"],
+        "Nguy cơ kép": counts["double_risk"],
+        "Cần bổ sung dữ liệu chuyên cần": counts["missing_total"],
+    }
 
     bars = [
-        {
-            "label": status,
-            "count": overall_counts[status],
-            **RISK_STATUS_STYLES[status],
-        }
-        for status in RISK_STATUS_ORDER
+        {"label": status, "count": overall_counts[status], **RISK_STATUS_STYLES[status]}
+        for status in ("An toàn", "Cảnh báo đỏ", "Nguy cơ cấm thi", "Nguy cơ học lại", "Nguy cơ kép")
     ]
     largest_bar = max((bar["count"] for bar in bars), default=0)
     for bar in bars:
         bar["width"] = (bar["count"] / largest_bar * 100) if largest_bar else 0
 
+    for key in ("percentage_safe", "percentage_warning_red", "percentage_exam", "percentage_retake", "percentage_double"):
+        counts[key] = (100.0 * counts[[
+            "safe", "warning_red", "exam_risk", "retake_risk", "double_risk"
+        ][["percentage_safe", "percentage_warning_red", "percentage_exam", "percentage_retake", "percentage_double"].index(key)]]) / counts["total"] if counts["total"] else 0.0
     return analyzed, counts, overall_counts, bars
 
 
@@ -255,92 +262,284 @@ def suggest_excel_mapping(columns):
     return mapping
 
 
+
+def detect_excel_header_row(file_content, sheet_name):
+    """Tự động tìm dòng tiêu đề thực tế trong sheet Excel."""
+
+    preview = pd.read_excel(
+        io.BytesIO(file_content),
+        sheet_name=sheet_name,
+        engine="openpyxl",
+        header=None,
+        nrows=15,
+        dtype=object,
+    )
+
+    required_fields = {
+        "student_id",
+        "full_name",
+        "email",
+        "absence_count",
+        "midterm_score",
+    }
+
+    for row_index, row in preview.iterrows():
+        detected_fields = set()
+
+        for value in row:
+            if pd.isna(value):
+                continue
+
+            normalized = normalize_excel_header(value)
+
+            for field, definition in EXCEL_FIELDS.items():
+                if normalized in definition["aliases"]:
+                    detected_fields.add(field)
+
+        if required_fields.issubset(detected_fields):
+            return int(row_index)
+
+    raise ValueError(
+        "Không tìm thấy hàng tiêu đề hợp lệ trong 15 dòng đầu tiên. "
+        "Vui lòng kiểm tra tên các cột trong Excel."
+    )
+
+
 def read_excel_columns(file_content, sheet_name):
-    """Đọc tiêu đề của sheet Excel bằng Pandas và OpenPyXL."""
+    """Tự động tìm và đọc đúng hàng tiêu đề của sheet Excel."""
+
+    header_row = detect_excel_header_row(
+        file_content,
+        sheet_name,
+    )
+
     frame = pd.read_excel(
         io.BytesIO(file_content),
         sheet_name=sheet_name,
         engine="openpyxl",
+        header=header_row,
         nrows=0,
     )
-    columns = [str(column) for column in frame.columns]
+
+    columns = [str(column).strip() for column in frame.columns]
+
     if not columns:
         raise ValueError("Sheet này không có hàng tiêu đề.")
+
     if len(set(columns)) != len(columns):
-        raise ValueError("Sheet có tên cột bị trùng; hãy sửa tiêu đề trong Excel.")
+        raise ValueError(
+            "Sheet có tên cột bị trùng; hãy sửa tiêu đề trong Excel."
+        )
+
     return columns
 
 
-def validate_excel_rows(file_content, sheet_name, mapping):
-    """Đọc sheet đã ánh xạ, kiểm tra dữ liệu và tạo các bản ghi hiển thị."""
-    frame = pd.read_excel(
-        io.BytesIO(file_content),
-        sheet_name=sheet_name,
-        engine="openpyxl",
-        dtype=object,
-    )
-    frame.columns = [str(column) for column in frame.columns]
-    if frame.empty:
-        return [], [{"row": "-", "field": "Tệp", "message": "Sheet không có dữ liệu."}]
-    if len(frame) > EXCEL_MAX_ROWS:
-        return [], [
-            {
-                "row": "-",
-                "field": "Tệp",
-                "message": (
-                    f"Sheet có {len(frame)} dòng; giới hạn hiện tại là "
-                    f"{EXCEL_MAX_ROWS} dòng."
-                ),
-            }
-        ]
+def validate_excel_rows(file_content, sheet_name, mapping=None):
+    """Đọc Excel, tự nhận diện cột và kiểm tra dữ liệu sinh viên."""
+
+    mapping = mapping or {}
 
     issues = []
     records = []
     seen_student_ids = set()
 
-    for index, row in frame.iterrows():
-        excel_row = int(index) + 2
-        values = {field: row[column] for field, column in mapping.items()}
-        if all(pd.isna(value) or str(value).strip() == "" for value in values.values()):
-            continue
+    # Tìm hàng tiêu đề thực tế
+    header_row = detect_excel_header_row(file_content, sheet_name)
 
-        def add_issue(field, message):
-            issues.append(
-                {
-                    "row": excel_row,
-                    "field": EXCEL_FIELDS[field]["label"],
-                    "message": message,
-                }
+    # Đọc dữ liệu bắt đầu từ hàng tiêu đề đã tìm thấy
+    frame = pd.read_excel(
+        io.BytesIO(file_content),
+        sheet_name=sheet_name,
+        engine="openpyxl",
+        header=header_row,
+        dtype=object,
+    )
+
+    frame.columns = [str(column).strip() for column in frame.columns]
+
+    if frame.empty:
+        return [], [{
+            "row": "-",
+            "field": "Tệp",
+            "message": "Sheet không có dữ liệu sinh viên."
+        }]
+
+    if len(frame) > EXCEL_MAX_ROWS:
+        return [], [{
+            "row": "-",
+            "field": "Tệp",
+            "message": f"Sheet có {len(frame)} dòng; giới hạn hiện tại là {EXCEL_MAX_ROWS} dòng."
+        }]
+
+    # Tự nhận diện các cột
+    detected_mapping = {}
+
+    for column in frame.columns:
+        normalized = normalize_excel_header(column)
+
+        for field, definition in EXCEL_FIELDS.items():
+            if normalized in definition["aliases"]:
+                if field not in detected_mapping:
+                    detected_mapping[field] = column
+
+    # Kiểm tra các trường bắt buộc
+    required_fields = [
+        "student_id",
+        "full_name",
+        "email",
+        "absence_count",
+        "midterm_score",
+    ]
+
+    missing_fields = [
+        field for field in required_fields
+        if field not in detected_mapping
+    ]
+
+    if missing_fields:
+        labels = ", ".join(
+            EXCEL_FIELDS[field]["label"]
+            for field in missing_fields
+        )
+        return [], [{
+            "row": "-",
+            "field": "Tiêu đề Excel",
+            "message": f"Không nhận diện được các cột: {labels}."
+        }]
+
+    # Đọc thông tin bổ sung từ các dòng đầu Excel
+    workbook = openpyxl.load_workbook(
+        io.BytesIO(file_content),
+        read_only=True,
+        data_only=True,
+    )
+
+    worksheet = workbook[sheet_name]
+
+    course = ""
+    total_sessions = None
+
+    for row in worksheet.iter_rows(
+        min_row=1,
+        max_row=header_row,
+        values_only=True,
+    ):
+        for value in row:
+            if not isinstance(value, str):
+                continue
+
+            text_value = value.strip()
+
+            course_match = re.search(
+                r"Môn học\s*:\s*(.*?)(?=\s*\||$)",
+                text_value,
+                re.IGNORECASE,
             )
 
-        student_id_value = values["student_id"]
+            if course_match:
+                course = course_match.group(1).strip()
+
+            sessions_match = re.search(
+                r"Số buổi học\s*:\s*(\d+)",
+                text_value,
+                re.IGNORECASE,
+            )
+
+            if sessions_match:
+                total_sessions = int(sessions_match.group(1))
+
+    workbook.close()
+
+    # Cho phép lấy thông tin từ cột nếu không có trong phần đầu file
+    if "course" in detected_mapping:
+        pass
+    elif mapping.get("course"):
+        detected_mapping["course"] = mapping["course"]
+
+    if "total_sessions" in detected_mapping:
+        pass
+    elif mapping.get("total_sessions"):
+        detected_mapping["total_sessions"] = mapping["total_sessions"]
+
+    for index, row in frame.iterrows():
+
+        # Dừng đọc khi gặp phần thống kê tổng quan cuối bảng.
+        is_summary_row = any(
+            isinstance(value, str)
+            and normalize_excel_header(value) == "thong_ke_tong_quan"
+            for value in row
+        )
+
+        if is_summary_row:
+            break
+
+        # Tính đúng số dòng Excel thực tế
+        excel_row = int(index) + header_row + 2
+        values = {
+            field: row[column]
+            for field, column in detected_mapping.items()
+            if column in frame.columns
+        }
+
+        if all(
+            pd.isna(value) or str(value).strip() == ""
+            for value in values.values()
+        ):
+            continue
+
+        row_issues = []
+
+        def add_issue(field, message):
+            row_issues.append({
+                "row": excel_row,
+                "field": EXCEL_FIELDS[field]["label"],
+                "message": message,
+            })
+
+        student_id_value = values.get("student_id")
+        student_id = ""
+
         if pd.isna(student_id_value) or not str(student_id_value).strip():
             add_issue("student_id", "Không được để trống mã sinh viên.")
-            student_id = ""
         else:
             student_id = str(student_id_value).strip()
+
             if isinstance(student_id_value, float) and student_id_value.is_integer():
                 student_id = str(int(student_id_value))
 
-        full_name_value = values["full_name"]
+        full_name_value = values.get("full_name")
         full_name = "" if pd.isna(full_name_value) else str(full_name_value).strip()
+
         if not full_name:
             add_issue("full_name", "Không được để trống họ và tên.")
 
-        email_value = values["email"]
+        email_value = values.get("email")
         email = "" if pd.isna(email_value) else str(email_value).strip()
+
         if not email:
             add_issue("email", "Thiếu email sinh viên.")
         elif re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) is None:
             add_issue("email", "Email không đúng định dạng.")
 
-        course_value = values["course"]
-        course = "" if pd.isna(course_value) else str(course_value).strip()
-        if not course:
-            add_issue("course", "Không được để trống tên học phần.")
+        course_value = values.get("course")
+        column_course = (
+            str(course_value).strip()
+            if course_value is not None
+               and not pd.isna(course_value)
+               and str(course_value).strip()
+            else ""
+        )
 
-        absence_value = values["absence_count"]
+        # Ưu tiên tên học phần lấy từ phần thông tin đầu Excel.
+        # Nếu không có thì mới sử dụng giá trị từ cột dữ liệu.
+        student_course = course or column_course
+
+        if not student_course:
+            add_issue("course", "Không xác định được tên học phần.")
+
+        absence_value = values.get("absence_count")
         absence_count = None
+
         if pd.isna(absence_value) or str(absence_value).strip() == "":
             add_issue("absence_count", "Thiếu số lần vắng học.")
         elif isinstance(absence_value, bool):
@@ -348,63 +547,92 @@ def validate_excel_rows(file_content, sheet_name, mapping):
         else:
             try:
                 numeric_absence = float(absence_value)
-            except (OverflowError, TypeError, ValueError):
-                add_issue("absence_count", "Số lần vắng không phải là số hợp lệ.")
-            else:
                 if (
                     not math.isfinite(numeric_absence)
                     or numeric_absence < 0
                     or not numeric_absence.is_integer()
                 ):
-                    add_issue(
-                        "absence_count",
-                        "Số lần vắng phải là số nguyên không âm.",
-                    )
-                else:
-                    absence_count = int(numeric_absence)
+                    raise ValueError
+                absence_count = int(numeric_absence)
+            except (TypeError, ValueError, OverflowError):
+                add_issue("absence_count", "Số lần vắng phải là số nguyên không âm.")
 
-        score_value = values["midterm_score"]
+        row_total_sessions = total_sessions
+
+        total_value = values.get("total_sessions")
+
+        if total_value is not None and not pd.isna(total_value):
+            try:
+                numeric_total = float(total_value)
+                if (
+                    not math.isfinite(numeric_total)
+                    or numeric_total <= 0
+                    or not numeric_total.is_integer()
+                ):
+                    raise ValueError
+                row_total_sessions = int(numeric_total)
+            except (TypeError, ValueError, OverflowError):
+                add_issue("total_sessions", "Tổng số buổi học phải là số nguyên dương.")
+
+        if row_total_sessions is None:
+            add_issue("total_sessions", "Không xác định được tổng số buổi học.")
+
+        if (
+            absence_count is not None
+            and row_total_sessions is not None
+            and absence_count > row_total_sessions
+        ):
+            add_issue("absence_count", "Số buổi vắng không được lớn hơn tổng số buổi học.")
+
+        score_value = values.get("midterm_score")
         midterm_score = None
+
         if pd.isna(score_value) or str(score_value).strip() == "":
             add_issue("midterm_score", "Thiếu điểm thi giữa kỳ.")
         elif isinstance(score_value, bool):
             add_issue("midterm_score", "Điểm giữa kỳ phải là số từ 0 đến 10.")
         else:
             try:
-                midterm_score = float(score_value)
-            except (TypeError, ValueError):
-                add_issue("midterm_score", "Điểm giữa kỳ không phải là số hợp lệ.")
-                midterm_score = None
-            else:
+                midterm_score = float(str(score_value).replace(",", "."))
                 if not math.isfinite(midterm_score) or not 0 <= midterm_score <= 10:
-                    add_issue("midterm_score", "Điểm giữa kỳ phải nằm trong 0–10.")
-                    midterm_score = None
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                add_issue("midterm_score", "Điểm giữa kỳ phải nằm trong khoảng 0–10.")
+                midterm_score = None
+
+        duplicate_key = None
 
         if student_id:
-            normalized_id = student_id.casefold()
-            if normalized_id in seen_student_ids:
-                add_issue("student_id", "Mã sinh viên bị trùng trong file.")
-            else:
-                seen_student_ids.add(normalized_id)
+            duplicate_key = f"{student_course.casefold()}|{student_id.casefold()}"
 
-        if not any(issue["row"] == excel_row for issue in issues):
-            records.append(
-                {
-                    "student_id": student_id,
-                    "full_name": full_name,
-                    "email": email,
-                    "course": course,
-                    "absence_count": absence_count,
-                    "midterm_score": midterm_score,
-                }
-            )
+            if duplicate_key in seen_student_ids:
+                add_issue("student_id", "Mã sinh viên bị trùng trong cùng học phần.")
+
+        if row_issues:
+            issues.extend(row_issues)
+            continue
+
+        if duplicate_key:
+            seen_student_ids.add(duplicate_key)
+
+        records.append({
+            "student_id": student_id,
+            "full_name": full_name,
+            "email": email,
+            "course": student_course,
+            "absence_count": absence_count,
+            "total_sessions": row_total_sessions,
+            "midterm_score": midterm_score,
+        })
 
     if not records and not issues:
-        issues.append(
-            {"row": "-", "field": "Tệp", "message": "Không tìm thấy dòng sinh viên."}
-        )
-    return records, issues
+        issues.append({
+            "row": "-",
+            "field": "Tệp",
+            "message": "Không tìm thấy dòng sinh viên."
+        })
 
+    return records, issues
 
 def create_app(test_config=None):
     """Khởi tạo website Flask mà không ảnh hưởng ứng dụng Streamlit hiện tại."""
@@ -653,7 +881,7 @@ def create_app(test_config=None):
     def get_alert_recipients(analyzed, alert_period):
         recipients = []
         for student in analyzed:
-            if student["overall_status"] == "An toàn":
+            if student["overall_status"] in {"An toàn", "Cần bổ sung dữ liệu chuyên cần"}:
                 continue
             recipient_identity = json.dumps(
                 [
@@ -689,6 +917,7 @@ def create_app(test_config=None):
             "records": dataset.get("records", []) if dataset else [],
             "dataset_name": dataset.get("filename") if dataset else None,
             "dataset_sheet": dataset.get("sheet_name") if dataset else None,
+            "needs_total_sessions": pending.get("needs_total_sessions", False) if pending else False,
         }
         context.update(extra)
         return context
@@ -722,10 +951,11 @@ def create_app(test_config=None):
         rows = []
 
         for student in analyzed:
-            if selected_status == "attention" and student["overall_status"] == "An toàn":
+            if selected_status == "attention" and student["overall_status"] in {"An toàn", "Cần bổ sung dữ liệu chuyên cần"}:
                 continue
             if selected_status not in {"all", "attention"} and (
                 student["overall_status"] != selected_status
+                and student["risk_group"] != selected_status
             ):
                 continue
             if normalized_query and (
@@ -933,164 +1163,20 @@ def create_app(test_config=None):
         owner = get_upload_owner()
         uploads = app.extensions["edualert_excel_uploads"]
         datasets = app.extensions["edualert_excel_datasets"]
-        action = request.form.get("action", "upload")
 
-        if action == "clear":
+        if request.form.get("action") == "clear":
             uploads.pop(owner, None)
             datasets.pop(owner, None)
             session.pop("_active_batch_id", None)
             session["_clear_upload_preview"] = True
-            flash(
-                "Đã ẩn bản xem trước. Lịch sử tải và dữ liệu trong SQLite vẫn được giữ nguyên.",
-                "success",
-            )
+            flash("Đã xóa bản xem trước. Lịch sử tải và dữ liệu SQLite vẫn được giữ nguyên.", "success")
             return redirect(url_for("upload_page"))
 
-        if action == "sheet":
-            pending = uploads.get(owner)
-            if pending is None:
-                flash("Phiên tải file đã hết hạn. Vui lòng chọn file lại.", "error")
+        # Tương thích khóa cũ: hành vi sheet/map không còn hiển thị nhưng không làm hỏng request cũ.
+        if request.form.get("action") in {"sheet", "map"}:
+            if owner in datasets:
                 return redirect(url_for("upload_page"))
-            sheet_name = request.form.get("sheet_name", "")
-            if sheet_name not in pending["sheets"]:
-                flash("Sheet được chọn không tồn tại trong file.", "error")
-                return redirect(url_for("upload_page"))
-            try:
-                columns = read_excel_columns(pending["content"], sheet_name)
-            except (
-                OSError,
-                ValueError,
-                zipfile.BadZipFile,
-                InvalidFileException,
-            ) as error:
-                upload_errors = [
-                    {
-                        "row": "-",
-                        "field": "Sheet",
-                        "message": f"Không đọc được tiêu đề: {error}",
-                    }
-                ]
-                return render_template(
-                    "upload.html",
-                    **upload_template_context(
-                        upload_errors=upload_errors,
-                        column_mapping={},
-                        selected_sheet=sheet_name,
-                    ),
-                )
-            pending["columns"] = columns
-            pending["selected_sheet"] = sheet_name
-            pending["suggested_mapping"] = suggest_excel_mapping(columns)
             return render_template("upload.html", **upload_template_context())
-
-        if action == "map":
-            pending = uploads.get(owner)
-            if pending is None:
-                flash("Phiên tải file đã hết hạn. Vui lòng chọn file lại.", "error")
-                return redirect(url_for("upload_page"))
-
-            sheet_name = request.form.get("sheet_name", "")
-            if sheet_name not in pending["sheets"]:
-                flash("Sheet được chọn không tồn tại trong file.", "error")
-                return redirect(url_for("upload_page"))
-
-            mapping = {
-                field: request.form.get(f"column_{field}", "")
-                for field in EXCEL_FIELDS
-            }
-            if any(column not in pending["columns"] for column in mapping.values()):
-                upload_errors = [
-                    {
-                        "row": "-",
-                        "field": "Ánh xạ cột",
-                        "message": "Hãy chọn một cột hợp lệ cho từng trường.",
-                    }
-                ]
-                return render_template(
-                    "upload.html",
-                    **upload_template_context(
-                        upload_errors=upload_errors,
-                        column_mapping=mapping,
-                        selected_sheet=sheet_name,
-                    ),
-                )
-            if len(set(mapping.values())) != len(mapping):
-                upload_errors = [
-                    {
-                        "row": "-",
-                        "field": "Ánh xạ cột",
-                        "message": "Mỗi trường cần ánh xạ tới một cột Excel riêng.",
-                    }
-                ]
-                return render_template(
-                    "upload.html",
-                    **upload_template_context(
-                        upload_errors=upload_errors,
-                        column_mapping=mapping,
-                        selected_sheet=sheet_name,
-                    ),
-                )
-
-            try:
-                records, upload_errors = validate_excel_rows(
-                    pending["content"], sheet_name, mapping
-                )
-            except (
-                OSError,
-                ValueError,
-                KeyError,
-                zipfile.BadZipFile,
-                InvalidFileException,
-            ) as error:
-                upload_errors = [
-                    {
-                        "row": "-",
-                        "field": "Sheet",
-                        "message": f"Không đọc được dữ liệu: {error}",
-                    }
-                ]
-                records = []
-
-            pending["selected_sheet"] = sheet_name
-            pending["suggested_mapping"] = mapping
-            if upload_errors:
-                return render_template(
-                    "upload.html",
-                    **upload_template_context(
-                        upload_errors=upload_errors,
-                        column_mapping=mapping,
-                        selected_sheet=sheet_name,
-                    ),
-                )
-
-            saved_dataset = {
-                "filename": pending["filename"],
-                "sheet_name": sheet_name,
-                "records": records,
-            }
-            fingerprint = dataset_fingerprint(saved_dataset)
-            connection = data_store.connect(app.config["DATA_DB"])
-            try:
-                batch_id = data_store.save_upload(
-                    connection,
-                    get_teacher_id(),
-                    pending["filename"],
-                    sheet_name,
-                    records,
-                    fingerprint,
-                )
-            finally:
-                connection.close()
-            saved_dataset["id"] = batch_id
-            datasets[owner] = saved_dataset
-            session["_active_batch_id"] = batch_id
-            session.pop("_clear_upload_preview", None)
-            flash(
-                f"Đã lưu và phân tích {len(records)} dòng hợp lệ vào lịch sử SQLite. "
-                "File gốc không bị thay đổi.",
-                "success",
-            )
-            return redirect(url_for("upload_page"))
 
         uploaded_file = request.files.get("excel_file")
         if uploaded_file is None or not uploaded_file.filename:
@@ -1109,35 +1195,105 @@ def create_app(test_config=None):
             return redirect(url_for("upload_page"))
 
         try:
-            workbook = pd.ExcelFile(
-                io.BytesIO(file_content),
-                engine="openpyxl",
-            )
+            workbook = pd.ExcelFile(io.BytesIO(file_content), engine="openpyxl")
             sheets = workbook.sheet_names
             workbook.close()
-            if not sheets:
-                raise ValueError("Workbook không có sheet dữ liệu.")
-            sheet_name = sheets[0]
-            columns = read_excel_columns(file_content, sheet_name)
-        except (
-            OSError,
-            ValueError,
-            ImportError,
-            zipfile.BadZipFile,
-            InvalidFileException,
-        ) as error:
+        except (OSError, ValueError, ImportError, zipfile.BadZipFile, InvalidFileException) as error:
             flash(f"Không đọc được file Excel: {error}", "error")
             return redirect(url_for("upload_page"))
 
+        if not sheets:
+            flash("Workbook không có sheet dữ liệu.", "error")
+            return redirect(url_for("upload_page"))
+
+        selected_sheet = ""
+        mapping = {}
+        records = []
+        upload_errors = []
+        for sheet_name in sheets:
+            try:
+                columns = read_excel_columns(file_content, sheet_name)
+                suggested = suggest_excel_mapping(columns)
+                if any(not suggested[field] for field in EXCEL_FIELDS if field != "total_sessions"):
+                    continue
+                candidate_records, candidate_errors = validate_excel_rows(file_content, sheet_name, suggested)
+                if candidate_errors:
+                    continue
+                if candidate_records:
+                    selected_sheet = sheet_name
+                    mapping = suggested
+                    records = candidate_records
+                    break
+            except (OSError, ValueError, KeyError, zipfile.BadZipFile, InvalidFileException):
+                continue
+
+        if not selected_sheet:
+            sheet_details = []
+            for sheet_name in sheets:
+                try:
+                    columns = read_excel_columns(file_content, sheet_name)
+                    suggested = suggest_excel_mapping(columns)
+                    missing = [EXCEL_FIELDS[field]["label"] for field in EXCEL_FIELDS if field != "total_sessions" and not suggested.get(field)]
+                    if missing:
+                        sheet_details.append(f"Sheet '{sheet_name}' thiếu: {', '.join(missing)}")
+                    else:
+                        candidate_records, candidate_errors = validate_excel_rows(file_content, sheet_name, suggested)
+                        if candidate_errors:
+                            sheet_details.extend(
+                                f"Sheet '{sheet_name}', dòng {issue['row']}: {issue['field']} - {issue['message']}"
+                                for issue in candidate_errors
+                            )
+                except (OSError, ValueError, KeyError, zipfile.BadZipFile, InvalidFileException) as error:
+                    sheet_details.append(f"Sheet '{sheet_name}' không đọc được: {error}")
+            upload_errors = [{
+                "row": "-",
+                "field": "Workbook",
+                "message": "Không tìm thấy sheet hợp lệ. " + ("; ".join(sheet_details) if sheet_details else "Hãy kiểm tra tên và định dạng các cột."),
+            }]
+            uploads[owner] = {"filename": filename, "content": file_content, "sheets": sheets, "selected_sheet": ""}
+            return render_template("upload.html", **upload_template_context(upload_errors=upload_errors))
+
+        if any(record.get("total_sessions") is None for record in records):
+            uploads[owner] = {
+                "filename": filename,
+                "content": file_content,
+                "sheets": sheets,
+                "selected_sheet": selected_sheet,
+                "suggested_mapping": mapping,
+                "records": records,
+                "needs_total_sessions": True,
+            }
+            session.pop("_active_batch_id", None)
+            session.pop("_clear_upload_preview", None)
+            flash("Đã nhận diện dữ liệu hợp lệ. Hãy nhập tổng số buổi học trước khi lưu và phân tích.", "warning")
+            return render_template("upload.html", **upload_template_context(
+                records=records,
+                dataset_name=filename,
+                dataset_sheet=selected_sheet,
+                needs_total_sessions=True,
+            ))
+
+        saved_dataset = {"filename": filename, "sheet_name": selected_sheet, "records": records}
+        fingerprint = dataset_fingerprint(saved_dataset)
+        connection = data_store.connect(app.config["DATA_DB"])
+        try:
+            batch_id = data_store.save_upload(connection, get_teacher_id(), filename, selected_sheet, records, fingerprint)
+        finally:
+            connection.close()
+
+        saved_dataset["id"] = batch_id
+        datasets[owner] = saved_dataset
         uploads[owner] = {
             "filename": filename,
             "content": file_content,
             "sheets": sheets,
-            "columns": columns,
-            "selected_sheet": sheet_name,
-            "suggested_mapping": suggest_excel_mapping(columns),
+            "selected_sheet": selected_sheet,
+            "suggested_mapping": mapping,
         }
-        return render_template("upload.html", **upload_template_context())
+        session["_active_batch_id"] = batch_id
+        session.pop("_clear_upload_preview", None)
+        flash(f"Đã tự động nhận diện sheet '{selected_sheet}' và lưu {len(records)} dòng hợp lệ.", "success")
+        return redirect(url_for("upload_page"))
 
     @app.errorhandler(RequestEntityTooLarge)
     def handle_large_upload(error):
@@ -1230,7 +1386,7 @@ def create_app(test_config=None):
         rows, _, _ = filter_analysis_rows(analyzed, "attention")
         rows = [student for student in rows if student["overall_status"] != "An toàn"]
         if not rows:
-            flash("Không có sinh viên cảnh báo phù hợp để xuất.", "info")
+            flash("Không có sinh viên cảnh báo ph�� hợp để xuất.", "info")
             return redirect(url_for("alerts_page", **request.args))
 
         report_rows = [
@@ -1240,10 +1396,10 @@ def create_app(test_config=None):
                 "Email": student["email"],
                 "Học phần": student["course"],
                 "Số lần vắng": student["absence_count"],
+                "Tổng số buổi học": student.get("total_sessions"),
+                "Tỷ lệ vắng học": student.get("absence_rate"),
                 "Điểm giữa kỳ": student["midterm_score"],
-                "Chuyên cần": student["attendance_status"],
-                "Kết quả điểm": student["score_status"],
-                "Mức cảnh báo tổng hợp": student["overall_status"],
+                "Nhóm nguy cơ": student["risk_group"],
                 "Lý do": " ".join(student["reasons"]),
                 "Gợi ý hỗ trợ": " ".join(student["suggestions"]),
             }
@@ -1273,7 +1429,7 @@ def create_app(test_config=None):
         course = request.args.get("course", "").strip()
         batch = load_selected_batch(batch_id=batch_id, course=course)
         if batch is None:
-            flash("Không tìm thấy sinh viên thuộc dữ liệu của tài khoản bạn.", "error")
+            flash("Không tìm thấy sinh viên thu���c dữ liệu c��a tài khoản bạn.", "error")
             return redirect(url_for("analysis_page"))
         raw_student = next(
             (
@@ -1639,6 +1795,53 @@ def create_app(test_config=None):
             "success" if failed_count == 0 else "error",
         )
         return redirect(url_for("email_history_page"))
+
+    @app.post("/apply-total-sessions")
+    @login_required
+    def apply_total_sessions():
+        owner = get_upload_owner()
+        uploads = app.extensions["edualert_excel_uploads"]
+        datasets = app.extensions["edualert_excel_datasets"]
+        if request.form.get("action") == "apply_total_sessions":
+            pending = uploads.get(owner)
+            if not pending:
+                flash("Không tìm thấy dữ liệu đang chờ nhập tổng số buổi học.", "error")
+                return redirect(url_for("upload_page"))
+            try:
+                total_sessions = int(request.form.get("total_sessions", "").strip())
+            except (TypeError, ValueError, OverflowError):
+                total_sessions = 0
+            if total_sessions <= 0:
+                return render_template("upload.html", **upload_template_context(
+                    records=pending.get("records", []),
+                    dataset_name=pending.get("filename"),
+                    dataset_sheet=pending.get("selected_sheet"),
+                    needs_total_sessions=True,
+                    upload_errors=[{"row":"-","field":"Tổng số buổi học","message":"Tổng số buổi học phải là số nguyên dương."}],
+                ))
+            invalid = [record["student_id"] for record in pending["records"] if record["absence_count"] > total_sessions]
+            if invalid:
+                return render_template("upload.html", **upload_template_context(
+                    records=pending["records"], dataset_name=pending["filename"], dataset_sheet=pending["selected_sheet"],
+                    needs_total_sessions=True,
+                    upload_errors=[{"row":"-","field":"Số buổi vắng","message":"Tổng số buổi học nhỏ hơn số buổi vắng của: " + ", ".join(invalid)}],
+                ))
+            records = [{**record, "total_sessions": total_sessions} for record in pending["records"]]
+            saved_dataset = {"filename": pending["filename"], "sheet_name": pending["selected_sheet"], "records": records}
+            fingerprint = dataset_fingerprint(saved_dataset)
+            connection = data_store.connect(app.config["DATA_DB"])
+            try:
+                batch_id = data_store.save_upload(connection, get_teacher_id(), pending["filename"], pending["selected_sheet"], records, fingerprint)
+            finally:
+                connection.close()
+            saved_dataset["id"] = batch_id
+            datasets[owner] = saved_dataset
+            pending["records"] = records
+            pending["needs_total_sessions"] = False
+            session["_active_batch_id"] = batch_id
+            session.pop("_clear_upload_preview", None)
+            flash(f"Đã nhập tổng số buổi học {total_sessions} và lưu {len(records)} dòng hợp lệ.", "success")
+            return redirect(url_for("upload_page"))
 
     return app
 

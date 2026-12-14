@@ -58,6 +58,10 @@
           <th>Kết quả tổng hợp</th>
           <th>Lý do</th>
           <th>Gợi ý hỗ trợ</th>
+          <th>Email</th>
+          <th>Tổng buổi học</th>
+          <th>Tỷ lệ vắng</th>
+          <th>Mức cảnh báo</th>
         </tr>
       </thead>
       <tbody>
@@ -73,6 +77,10 @@
             <td><span class="risk-badge {{ student.status_style.css_class }}">{{ student.overall_status }}</span></td>
             <td class="analysis-copy">{{ student.reasons|join(" ") }}</td>
             <td class="analysis-copy">{{ student.suggestions|join(" ") }}</td>
+            <td>{{ student.email }}</td>
+            <td>{{ student.total_sessions }}</td>
+            <td>{% if student.absence_rate is not none %}{{ "%.2f"|format(student.absence_rate) }}%{% else %}Chưa xác định{% endif %}</td>
+            <td>{{ student.warning_level }}</td>
           </tr>
         {% endfor %}
       </tbody>

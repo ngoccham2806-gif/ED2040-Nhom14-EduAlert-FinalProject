@@ -59,145 +59,153 @@ def is_placeholder_email(value):
 
 
 
-def alert_email_content(student):
-    """Tạo nội dung email dạng văn bản và HTML cho từng nhóm cảnh báo."""
 
+from html import escape
+
+def alert_email_content(student):
+    """Tạo nội dung email theo kết quả đã phân loại bởi hàm trung tâm."""
     name = student["full_name"]
     student_id = student["student_id"]
     course = student["course"]
     absences = student["absence_count"]
+    total_sessions = student.get("total_sessions")
+    absence_rate = student.get("absence_rate")
     score = student["midterm_score"]
-    status = student["overall_status"]
 
-    if status == "Cảnh báo vàng":
-        subject = f"[EduAlert] Nhắc nhở chuyên cần - {course}"
-        guidance = (
-            "Bạn vui lòng trao đổi với giảng viên nếu có khó khăn ảnh hưởng đến "
-            "việc tham dự lớp và chủ động tham gia đầy đủ các buổi học tiếp theo."
-        )
-        color = "#d69e00"
+    is_exam = student.get("exam_risk", False)
+    is_retake = student.get("retake_risk", False)
+    is_double = student.get("is_double_risk", False)
 
-    elif status == "Cảnh báo đỏ":
-        subject = f"[EduAlert] Cần lưu ý điều kiện dự thi - {course}"
+    if is_double:
+        subject = "Cảnh báo nghiêm trọng: Nguy cơ cấm thi và học lại học phần"
         guidance = (
-            "Số buổi vắng hiện ở ngưỡng cảnh báo đỏ. Bạn cần sớm liên hệ giảng "
-            "viên để xác minh chuyên cần và được hướng dẫn về điều kiện dự thi."
+            f"Sinh viên có {absences}/{total_sessions} buổi vắng "
+            f"(tỷ lệ {absence_rate:.2f}%), đạt ngưỡng nguy cơ cấm thi "
+            "(vắng từ 3 buổi hoặc tỷ lệ vắng đạt 20%), và điểm giữa kỳ "
+            f"{score:g}/10 thấp hơn ngưỡng 3.0 nên có nguy cơ học lại."
         )
-        color = "#dc3545"
+        recommendation = (
+            "Sinh viên cần chủ động liên hệ với giảng viên phụ trách để "
+            "nắm rõ tình trạng học tập và các quy định của học phần. "
+            "Đồng thời, cần nghiêm túc cải thiện kết quả học tập, tham gia "
+            "đầy đủ các buổi học còn lại và tìm kiếm sự hỗ trợ học tập "
+            "để hạn chế nguy cơ phải học lại."
+        )
+        color = "#9f313a"
 
-    elif status == "Nguy cơ học lại":
-        subject = f"[EduAlert] Trao đổi kết quả giữa kỳ - {course}"
-        guidance = (
-            "Bạn nên liên hệ giảng viên để xem lại nội dung giữa kỳ, xác định "
-            "phần kiến thức cần củng cố và thống nhất kế hoạch học tập."
-        )
-        color = "#dc3545"
+    elif is_exam:
+        subject = "Cảnh báo nguy cơ không đủ điều kiện dự thi học phần"
 
-    elif status == "Nguy cơ cấm thi":
-        subject = f"[EduAlert] Cần trao đổi về kết quả học phần - {course}"
-        guidance = (
-            "Bạn vui lòng sớm liên hệ giảng viên để trao đổi về điểm giữa kỳ, "
-            "các yêu cầu đánh giá và kế hoạch học tập phù hợp."
-        )
-        color = "#d69e00"
+        if absences >= 3:
+            exam_reason = (
+                f"Số buổi vắng {absences} buổi đạt ngưỡng từ 3 buổi trở lên."
+            )
+        else:
+            exam_reason = (
+                f"Tỷ lệ vắng {absence_rate:.2f}% đạt ngưỡng "
+                "20% tổng số buổi học."
+            )
 
-    elif status == "Cảnh báo nghiêm trọng":
-        subject = f"[EduAlert] Cần liên hệ giảng viên sớm - {course}"
         guidance = (
-            "Bạn vui lòng sớm liên hệ giảng viên để cùng trao đổi về chuyên cần "
-            "và kết quả giữa kỳ, xác minh thông tin và thống nhất hướng hỗ trợ."
+            f"Sinh viên có {absences}/{total_sessions} buổi vắng "
+            f"({absence_rate:.2f}%). {exam_reason} "
+            "Theo quy tắc EduAlert, trường hợp này thuộc nguy cơ cấm thi."
         )
-        color = "#dc3545"
+        recommendation = (
+            "Sinh viên cần kiểm tra lại tình hình chuyên cần, chủ động "
+            "liên hệ với giảng viên phụ trách để trao đổi về tình trạng "
+            "vắng học và các quy định liên quan đến điều kiện dự thi. "
+            "Đặc biệt, cần tham gia đầy đủ các buổi học còn lại."
+        )
+        color = "#b36b37"
+
+    elif is_retake:
+        subject = "Cảnh báo nguy cơ phải học lại học phần"
+        guidance = (
+            f"Điểm thi giữa kỳ của sinh viên là {score:g}/10, "
+            "thấp hơn ngưỡng cảnh báo 3.0/10; "
+            "do đó sinh viên thuộc nguy cơ phải học lại học phần."
+        )
+        recommendation = (
+            "Sinh viên cần chủ động trao đổi với giảng viên để xác định "
+            "những nội dung kiến thức còn hạn chế, xây dựng kế hoạch ôn tập "
+            "và cải thiện kết quả ở các bài đánh giá tiếp theo. "
+            "Nên tích cực tham gia các buổi học và tìm kiếm sự hỗ trợ "
+            "khi gặp khó khăn trong quá trình học tập."
+        )
+        color = "#755ca7"
 
     else:
         raise ValueError(
-            "Không gửi cảnh báo cho sinh viên thuộc nhóm an toàn."
+            "Không gửi cảnh báo cho sinh viên thuộc nhóm an toàn "
+            "hoặc thiếu dữ liệu chuyên cần."
         )
+
+    risk_description = student.get(
+        "risk_description",
+        student.get("overall_status")
+    )
 
     body = (
         f"Chào {name},\n\n"
-        "EduAlert gửi thông tin hỗ trợ sớm về tình hình học tập của bạn.\n\n"
+        f"EduAlert gửi cảnh báo về tình hình học tập trong học phần {course}.\n\n"
         f"Mã sinh viên: {student_id}\n"
+        f"Họ và tên: {name}\n"
         f"Học phần: {course}\n"
-        f"Số lần vắng học: {absences}\n"
+        f"Số buổi vắng: {absences}\n"
+        f"Tổng số buổi học: {total_sessions}\n"
+        f"Tỷ lệ vắng học: {absence_rate:.2f}%\n"
         f"Điểm giữa kỳ: {score:g}/10\n"
-        f"Mức cảnh báo: {status}\n\n"
+        f"Ngưỡng điểm cảnh báo học lại: dưới 3.0/10\n"
+        f"Kết quả phân loại: {risk_description}\n\n"
         f"{guidance}\n\n"
-        "Các ngưỡng cảnh báo chỉ nhằm gợi ý trao đổi và hỗ trợ sớm, không phải "
-        "kết luận chính thức về năng lực hoặc hoàn cảnh của sinh viên. Nếu "
-        "thông tin chưa chính xác, vui lòng phản hồi giảng viên phụ trách.\n\n"
+        f"Khuyến nghị:\n{recommendation}\n\n"
         "Trân trọng,\n"
         "Giảng viên phụ trách học phần"
     )
 
+    # Escape dữ liệu sinh viên trước khi đưa vào HTML.
+    safe_name = escape(str(name))
+    safe_student_id = escape(str(student_id))
+    safe_course = escape(str(course))
+    safe_risk = escape(str(risk_description))
+    safe_guidance = escape(guidance)
+    safe_recommendation = escape(recommendation)
+
     html = f"""
     <html>
-    <body style="margin:0;padding:25px;background-color:#f3f6fb;
-                 font-family:Arial,sans-serif;color:#263445;">
-      <div style="max-width:650px;margin:auto;background:#ffffff;
-                  border-radius:12px;overflow:hidden;
-                  border:1px solid #e2e8f0;">
+    <body style="font-family:Arial,sans-serif;color:#263445;line-height:1.6;">
+        <h2 style="color:#123b69;">EduAlert</h2>
 
-        <div style="background:#123b69;padding:25px 30px;color:white;">
-          <h1 style="margin:0;font-size:25px;">EduAlert</h1>
-          <p style="margin:8px 0 0;font-size:14px;">
-            Hệ thống cảnh báo sớm tình hình học tập
-          </p>
+        <p>Chào <strong>{safe_name}</strong>,</p>
+
+        <p>
+            EduAlert gửi cảnh báo về tình hình học tập
+            trong học phần <strong>{safe_course}</strong>.
+        </p>
+
+        <div style="background:#f5f8fc;padding:16px;
+                    border-left:4px solid {color};">
+            <p><strong>Mã sinh viên:</strong> {safe_student_id}</p>
+            <p><strong>Họ và tên:</strong> {safe_name}</p>
+            <p><strong>Học phần:</strong> {safe_course}</p>
+            <p><strong>Số buổi vắng:</strong> {absences}</p>
+            <p><strong>Tổng số buổi học:</strong> {total_sessions}</p>
+            <p><strong>Tỷ lệ vắng học:</strong> {absence_rate:.2f}%</p>
+            <p><strong>Điểm giữa kỳ:</strong> {score:g}/10</p>
+            <p><strong>Nhóm nguy cơ:</strong> {safe_risk}</p>
         </div>
 
-        <div style="padding:28px 30px;">
-          <h2 style="font-size:20px;color:#123b69;">
-            Thông báo tình hình học tập
-          </h2>
+        <h3 style="color:{color};">Nội dung cảnh báo</h3>
+        <p>{safe_guidance}</p>
 
-          <p>Chào <strong>{name}</strong>,</p>
+        <h3 style="color:#123b69;">Khuyến nghị</h3>
+        <p>{safe_recommendation}</p>
 
-          <p>
-            EduAlert gửi thông tin hỗ trợ sớm về tình hình học tập
-            của bạn trong học phần dưới đây.
-          </p>
-
-          <div style="background:#f5f8fc;border-radius:8px;
-                      padding:18px;margin:20px 0;">
-            <p><strong>Mã sinh viên:</strong> {student_id}</p>
-            <p><strong>Học phần:</strong> {course}</p>
-            <p><strong>Số lần vắng học:</strong> {absences}</p>
-            <p><strong>Điểm giữa kỳ:</strong> {score:g}/10</p>
-            <p style="margin-bottom:0;">
-              <strong>Mức cảnh báo:</strong>
-              <span style="color:{color};font-weight:bold;">
-                {status}
-              </span>
-            </p>
-          </div>
-
-          <div style="border-left:4px solid {color};
-                      padding:12px 16px;background:#fafafa;
-                      margin:20px 0;">
-            <strong>Hướng dẫn:</strong>
-            <p style="margin-bottom:0;line-height:1.6;">
-              {guidance}
-            </p>
-          </div>
-
-          <p style="font-size:13px;color:#64748b;line-height:1.6;">
-            Các ngưỡng cảnh báo chỉ nhằm gợi ý trao đổi và hỗ trợ sớm,
-            không phải kết luận chính thức về năng lực hoặc hoàn cảnh
-            của sinh viên. Nếu thông tin chưa chính xác, vui lòng phản
-            hồi giảng viên phụ trách.
-          </p>
-
-          <p style="margin-top:25px;">
+        <p style="margin-top:24px;">
             Trân trọng,<br>
             <strong>Giảng viên phụ trách học phần</strong>
-          </p>
-        </div>
-
-        <div style="background:#edf2f7;padding:15px 30px;
-                    text-align:center;color:#64748b;font-size:12px;">
-          EduAlert – Hệ thống hỗ trợ cảnh báo sớm học tập
-        </div>
-      </div>
+        </p>
     </body>
     </html>
     """

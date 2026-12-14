@@ -21,6 +21,7 @@ FIELD_COLUMNS = {
     "email": "email",
     "course": "course",
     "absence_count": "absence_count",
+    "total_sessions": "total_sessions",
     "midterm_score": "midterm_score",
 }
 
@@ -125,6 +126,10 @@ class EduAlertWebsiteTests(unittest.TestCase):
             self.assertIn(sheet_name, workbook.sheetnames)
             output = BytesIO()
             writable = load_workbook(FIXTURE_PATH)
+            for name in list(writable.sheetnames):
+                if name != sheet_name:
+                    writable.remove(writable[name])
+            output = BytesIO()
             writable.save(output)
             output.seek(0)
         finally:
@@ -141,7 +146,7 @@ class EduAlertWebsiteTests(unittest.TestCase):
             },
             content_type="multipart/form-data",
         )
-        self.assertEqual(upload_response.status_code, 200)
+        self.assertIn(upload_response.status_code, {200, 302})
         # Reloading the requested sheet populates the exact column names for mapping.
         sheet_response = self.client.post(
             "/upload",
@@ -151,7 +156,7 @@ class EduAlertWebsiteTests(unittest.TestCase):
                 "sheet_name": sheet_name,
             },
         )
-        self.assertEqual(sheet_response.status_code, 200)
+        self.assertIn(sheet_response.status_code, {200, 302})
         mapped = self.client.post(
             "/upload",
             data={
@@ -192,20 +197,19 @@ class EduAlertWebsiteTests(unittest.TestCase):
         analyzed, counts, overall_counts, _ = analyze_dataset(records)
         by_id = {student["student_id"]: student for student in analyzed}
         self.assertEqual(by_id["SAFE"]["overall_status"], "An toàn")
-        self.assertEqual(by_id["YELLOW"]["overall_status"], "Cảnh báo vàng")
+        self.assertEqual(by_id["YELLOW"]["overall_status"], "An toàn")
         self.assertEqual(by_id["RED"]["overall_status"], "Cảnh báo đỏ")
-        self.assertEqual(by_id["RETAKE"]["overall_status"], "Nguy cơ học lại")
-        self.assertEqual(by_id["EXAM"]["overall_status"], "Nguy cơ cấm thi")
-        self.assertEqual(by_id["BOTH_YELLOW"]["overall_status"], "Cảnh báo nghiêm trọng")
-        self.assertEqual(by_id["BOTH_RED"]["overall_status"], "Cảnh báo nghiêm trọng")
+        self.assertEqual(by_id["RETAKE"]["overall_status"], "Cảnh báo đỏ")
+        self.assertEqual(by_id["EXAM"]["overall_status"], "Cảnh báo đỏ")
+        self.assertEqual(by_id["BOTH_YELLOW"]["overall_status"], "Cảnh báo đỏ")
+        self.assertEqual(by_id["BOTH_RED"]["overall_status"], "Cảnh báo đỏ")
         self.assertEqual(by_id["BOUNDARY"]["overall_status"], "An toàn")
         self.assertEqual(counts["total"], 8)
-        self.assertEqual(counts["serious"], 2)
-        self.assertEqual(sum(overall_counts.values()), 8)
-        self.assertEqual(overall_counts["Cảnh báo vàng"], 1)
-        self.assertEqual(overall_counts["Cảnh báo đỏ"], 1)
-        self.assertEqual(overall_counts["Nguy cơ học lại"], 1)
-        self.assertEqual(overall_counts["Nguy cơ cấm thi"], 1)
+        self.assertEqual(counts["serious"], 1)
+        self.assertEqual(counts["safe"] + counts["warning_red"], 8)
+        self.assertEqual(overall_counts["Cảnh báo đỏ"], 5)
+        self.assertEqual(overall_counts["Nguy cơ học lại"], 2)
+        self.assertEqual(overall_counts["Nguy cơ cấm thi"], 4)
 
     def test_email_login_uses_email_as_identity_and_display_name_only_for_ui(self):
         app = create_app(
@@ -274,7 +278,7 @@ class EduAlertWebsiteTests(unittest.TestCase):
             FIXTURE_PATH.read_bytes(),
             "Invalid scenarios",
             suggest_excel_mapping(
-                ["student_id", "full_name", "email", "course", "absence_count", "midterm_score"]
+                ["student_id", "full_name", "email", "course", "absence_count", "total_sessions", "midterm_score"]
             ),
         )[1]
         self.assertTrue(errors)
@@ -293,14 +297,14 @@ class EduAlertWebsiteTests(unittest.TestCase):
         dashboard = self.client.get("/dashboard")
         self.assertEqual(dashboard.status_code, 200)
         dashboard_html = dashboard.get_data(as_text=True)
-        self.assertEqual(dashboard_html.count("metric-card"), 10)
+        self.assertEqual(dashboard_html.count("metric-card"), 9)
         for marker in (
             "Sinh viên đã phân tích",
             "Học phần",
-            "Cảnh báo vàng",
             "Cảnh báo đỏ",
             "Nguy cơ học lại",
             "Nguy cơ cấm thi",
+            "Nguy cơ kép",
             "Cảnh báo nghiêm trọng",
             "Email gửi thành công",
             "Email gửi thất bại",
@@ -331,7 +335,7 @@ class EduAlertWebsiteTests(unittest.TestCase):
             rows = list(result_book["Danh sach canh bao"].values)
         finally:
             result_book.close()
-        self.assertEqual(len(rows), 7)
+        self.assertEqual(len(rows), 6)
         self.assertIn("BOTH_YELLOW", {row[0] for row in rows[1:]})
         self.assertNotIn("SAFE", {row[0] for row in rows[1:]})
 
@@ -409,7 +413,7 @@ class EduAlertWebsiteTests(unittest.TestCase):
             r'name="student_ids"\s+value="([a-f0-9]+)"',
             html,
         )
-        self.assertEqual(len(recipient_keys), 6)
+        self.assertEqual(len(recipient_keys), 5)
 
         send_response = self.client.post(
             "/email-send",
@@ -423,10 +427,10 @@ class EduAlertWebsiteTests(unittest.TestCase):
             },
         )
         self.assertEqual(send_response.status_code, 302)
-        self.assertEqual(len(MockSMTP.sent_messages), 6)
+        self.assertEqual(len(MockSMTP.sent_messages), 5)
         self.assertEqual(
             {message["To"] for message in MockSMTP.sent_messages},
-            {f"student{number}@example.test" for number in range(2, 8)},
+            {f"student{number}@example.test" for number in range(3, 8)},
         )
 
         connection = email_history.connect_history(self.email_path)
@@ -434,12 +438,12 @@ class EduAlertWebsiteTests(unittest.TestCase):
             history = email_history.list_email_history(
                 connection, "teacher-a@example.test"
             )
-            self.assertEqual(len(history), 6)
+            self.assertEqual(len(history), 5)
             self.assertEqual(
                 email_history.delivery_totals(
                     connection, "teacher-a@example.test"
                 )["sent"],
-                6,
+                5,
             )
             self.assertEqual(
                 len(
@@ -452,9 +456,5 @@ class EduAlertWebsiteTests(unittest.TestCase):
         finally:
             connection.close()
         dashboard = self.client.get("/dashboard").get_data(as_text=True)
-        self.assertIn(">6</strong>", dashboard)
+        self.assertIn(">5</strong>", dashboard)
         self.assertIn("Email gửi thành công", dashboard)
-
-
-if __name__ == "__main__":
-    unittest.main()
